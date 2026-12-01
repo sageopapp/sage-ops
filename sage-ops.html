@@ -1194,6 +1194,7 @@
       <button class="inv-step" onclick="invStep(1)">+</button>
     </div>
     <div class="modal-btns">
+      <button class="btn-sm btn-sm-ghost" id="inv-edit-notkept" onclick="markNotKeptHere()" style="margin-right:auto;padding:10px 12px;display:none;">Not kept here</button>
       <button class="btn-cancel" onclick="closeInvEdit()">Cancel</button>
       <button class="btn-sm btn-sm-accent" onclick="saveInvEdit()" style="padding:10px 20px;">Save</button>
     </div>
@@ -1618,12 +1619,15 @@ async function applySkuMove(sku, fromLabel, toLabel, qty) {
   if (!fromField || !toField || !qty || qty <= 0) return;
   const fromCurrent = Number(f(sku, fromField)) || 0;
   const toCurrent = Number(f(sku, toField)) || 0;
+  const fromRaw = f(sku, fromField);
   const updates = {};
-  updates[fromField] = Math.max(0, fromCurrent - qty);
+  // A blank source means the SKU isn't kept there; leave it blank instead of writing 0,
+  // so it doesn't start showing up on that location's count walk.
+  if (fromRaw !== null && fromRaw !== undefined) updates[fromField] = Math.max(0, fromCurrent - qty);
   updates[toField] = toCurrent + qty;
   await patchRecord(SKUS_TBL, sku.id, updates);
   // Update local cache
-  sku.fields[fromField] = updates[fromField];
+  if (fromField in updates) sku.fields[fromField] = updates[fromField];
   sku.fields[toField] = updates[toField];
 }
 
@@ -1633,7 +1637,10 @@ async function applySkuMove(sku, fromLabel, toLabel, qty) {
 async function applySkuAdjust(sku, label, delta) {
   const field = locationToSkuField(label);
   if (!field || !delta) return;
-  const next = Math.max(0, (Number(f(sku, field)) || 0) + delta);
+  // Taking stock from a location the SKU isn't kept at: leave it blank, don't write 0.
+  const raw = f(sku, field);
+  if (delta < 0 && (raw === null || raw === undefined)) return;
+  const next = Math.max(0, (Number(raw) || 0) + delta);
   await patchRecord(SKUS_TBL, sku.id, { [field]: next });
   sku.fields[field] = next;
 }
@@ -5695,6 +5702,8 @@ function openInvEdit(skuId, locField, locLabel) {
   document.getElementById('inv-edit-title').textContent = invEditState.skuName;
   document.getElementById('inv-edit-subtitle').textContent = `On-hand at ${locLabel}`;
   document.getElementById('inv-edit-val').value = currentVal;
+  const tracked = f(sku, locField) !== null && f(sku, locField) !== undefined;
+  document.getElementById('inv-edit-notkept').style.display = tracked ? '' : 'none';
   document.getElementById('inv-edit-modal').classList.add('open');
   setTimeout(()=>document.getElementById('inv-edit-val').focus(), 50);
 }
@@ -5729,6 +5738,32 @@ async function saveInvEdit() {
     if (walkState) renderWalkList();
   } catch(e) {
     alert('Could not save count. Check your connection.');
+  }
+}
+
+// "Not kept here": clears the location's count to blank so the item stops being tracked
+// there (drops off that location's count walk). Only allowed once the count is 0, so no
+// stock is ever lost by tapping it.
+async function markNotKeptHere() {
+  if (!invEditState) return;
+  const { skuId, locField, locLabel } = invEditState;
+  const sku = skus.find(s=>s.id===skuId);
+  if (!sku) return;
+  const cur = Number(f(sku, locField)) || 0;
+  const note = document.getElementById('inv-edit-note');
+  if (cur > 0) {
+    note.textContent = `${cur} still recorded at ${locLabel}. Move it or count it to 0 first, then tap Not kept here.`;
+    note.style.display = 'block';
+    return;
+  }
+  try {
+    await patchRecord(SKUS_TBL, skuId, { [locField]: null });
+    sku.fields[locField] = null;
+    closeInvEdit();
+    renderInventory();
+    if (walkState) renderWalkList();
+  } catch(e) {
+    alert('Could not save. Check your connection.');
   }
 }
 
